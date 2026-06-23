@@ -12,6 +12,10 @@
 [![PRs Welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg?style=for-the-badge)](http://makeapullrequest.com)
 [![Code Style](https://img.shields.io/badge/code%20style-PEP8-blue?style=for-the-badge)](https://pep8.org/)
 [![Benchmarked](https://img.shields.io/badge/Benchmarked-100k%2B%20rows-ff6b6b?style=for-the-badge)](#results--findings)
+[![Validation](https://img.shields.io/badge/Validation-Schema%20%2B%20Distribution-success?style=for-the-badge)](#validation-and-reproducibility-framework)
+[![Reproducible](https://img.shields.io/badge/Reproducible-Seeded%20Scenarios-1f8ceb?style=for-the-badge)](#scenario-profiles-and-drift-envelopes)
+[![Advanced Parity](https://img.shields.io/badge/Parity-Join%20%2B%20Window%20%2B%20Pivot-informational?style=for-the-badge)](#advanced-transformation-parity-what-is-checked)
+[![Test Suite](https://img.shields.io/badge/Tests-26%20Passing-brightgreen?style=for-the-badge)](#validation-and-reproducibility-framework)
 
 ---
 
@@ -26,11 +30,16 @@
 - [Project Overview](#project-overview)
 - [Quick Comparison: Pandas vs Polars at a Glance](#quick-comparison-pandas-vs-polars-at-a-glance)
 - [When to Use Each Library](#when-to-use-each-library)
+- [Decision Playbook (Top-Level)](#decision-playbook-top-level)
 - [Tech Stack and Architecture](#tech-stack-and-architecture)
 - [What is Pandas - Deep Dive](#what-is-pandas---deep-dive)
 - [What is Polars - Deep Dive](#what-is-polars---deep-dive)
 - [Algorithmic Choices and Why](#algorithmic-choices-and-why)
 - [System Architecture Diagrams](#system-architecture-diagrams)
+- [Validation and Reproducibility Framework](#validation-and-reproducibility-framework)
+- [Scenario Profiles and Drift Envelopes](#scenario-profiles-and-drift-envelopes)
+- [Advanced Transformation Parity (What Is Checked)](#advanced-transformation-parity-what-is-checked)
+- [Model-Readiness Metrics](#model-readiness-metrics)
 - [Detailed Feature Comparison](#detailed-feature-comparison)
 - [Project Structure](#project-structure)
 - [Installation and Setup](#installation-and-setup)
@@ -129,6 +138,30 @@ Making the right choice between Pandas and Polars is not about which library is 
 
 > [!TIP]
 > You do not have to choose permanently. Many production systems use Polars for the heavy transformation pipeline and then call `.to_pandas()` at the final step before passing data to scikit-learn or a visualization library. This hybrid approach gives you the speed of Polars and the ecosystem of Pandas.
+
+---
+
+## Decision Playbook (Top-Level)
+
+The quick tables above help you compare capabilities, but in real projects teams need a decisive operating rule they can follow under deadline pressure. The playbook below is intentionally opinionated. It maps data scale, latency constraints, and governance needs into practical guidance so that teams can avoid bikeshedding each new pipeline and instead apply a repeatable engineering standard.
+
+> [!IMPORTANT]
+> This project now enforces parity checks in tests, not just speed checks in benchmarks. A workflow is considered complete only if it passes correctness, schema, and reproducibility gates.
+
+| Constraint Profile | Recommended Primary Engine | Why This Choice Is Defensible | Typical Fallback |
+|---|---|---|---|
+| Notebook exploration, < 1 GB | Pandas | Lowest friction for interactive EDA and plotting | Keep Pandas end-to-end |
+| Scheduled ETL, 1-20 GB | Polars | Lazy optimization + parallel execution produce reliable speedups | Convert to Pandas only at model boundary |
+| Strict data contracts (dtype/nullability) | Polars + validation layer | Arrow typing + schema parity tests reduce silent coercion risk | Add strict schema contracts before production |
+| Heavy joins and rolling windows | Polars | Join + window parity benchmarks show strong throughput and equivalent outputs | Keep Pandas only if ecosystem lock-in requires it |
+| ML feature engineering with governance | Either, but validate both | Robust preprocessing and model-readiness metrics are framework-agnostic | Use whichever team can maintain better |
+
+| Rule | What To Do | Why It Prevents Rework |
+|---|---|---|
+| `Speed claim` without parity evidence | Reject claim | Prevents optimization that changes semantics |
+| `Schema mismatch` between frameworks | Fail validation immediately | Prevents accidental type drift in downstream models |
+| `Snapshot drift` beyond tolerance | Treat as regression | Prevents silent data-generation instability |
+| `Class balance drift` after preprocessing | Recheck target construction | Prevents model skew from preprocessing artifacts |
 
 ---
 
@@ -463,6 +496,162 @@ xychart-beta
 
 > [!NOTE]
 > The speedup factor is approximate and depends heavily on the operation type. Simple reads and small aggregations favor Pandas at small scale due to Polars' lazy evaluation compilation overhead. At large scale, Polars' parallel execution and columnar memory layout dominate.
+
+---
+
+## Validation and Reproducibility Framework
+
+Benchmarking without correctness is incomplete engineering. This project now includes a formal validation layer that checks numerical parity, schema contracts, distribution drift, advanced transformation parity, and snapshot reproducibility. This closes a common gap in performance demos where two systems are compared for speed while quietly returning different answers.
+
+### Why These Formulas Were Chosen
+
+Different error formulas capture different failure modes. Using only one metric (for example RMSE) can hide distribution-level shifts or relative-scale distortion in tail values. The stack below is intentionally redundant so we can detect both obvious errors and subtle drift.
+
+| Metric | Formula | What It Detects Best | Why We Keep It |
+|---|---|---|---|
+| MAE | $MAE = mean(|y_t - y_p|)$ | Average absolute shift | Interpretable in original units |
+| RMSE | $RMSE = \sqrt{mean((y_t-y_p)^2)}$ | Large error spikes | Punishes outliers more strongly than MAE |
+| MAPE | $MAPE = mean(\frac{|y_t-y_p|}{max(|y_t|,\epsilon)})\cdot100$ | Relative percent error | Useful when magnitudes vary across rows |
+| sMAPE | $sMAPE = mean(\frac{2|y_t-y_p|}{|y_t|+|y_p|+\epsilon})\cdot100$ | Symmetric relative error | More stable when true values are small |
+| Relative L2 | $RelL2 = \frac{||y_t-y_p||_2}{||y_t||_2+\epsilon}$ | Global vector mismatch | Excellent summary gate for parity |
+| KS-style max CDF | $D = max_x |F_1(x)-F_2(x)|$ | Distribution-shape drift | Catches equal-mean but differently-shaped outputs |
+
+> [!TIP]
+> `RelL2` is the best single gate for CI because it scales with signal magnitude and is easy to threshold. `KS` should be kept alongside it so that subtle distribution-shape differences cannot pass unnoticed.
+
+### Strict Schema Contracts
+
+The strict schema validator does more than compare column names. It detects nullable-int versus float promotion, tracks nullability parity, and verifies categorical domain equivalence. This is crucial because two outputs can be numerically similar while one silently changes type semantics, which can break joins, one-hot encoding, and feature stores.
+
+| Contract Check | Failure Example | Why It Matters Downstream |
+|---|---|---|
+| Missing columns | `price_tier` exists in one side only | Breaks model feature matrix assembly |
+| Dtype mismatch | `int` vs `float` for identifier-like fields | Causes join-key instability |
+| Float promotion flag | integer-like values stored as float | Introduces avoidable coercion and NaN semantics |
+| Nullability mismatch | different null ratios | Changes filtering and imputation behavior |
+| Categorical domain mismatch | missing category level in one side | Breaks parity in one-hot encoding |
+
+```mermaid
+flowchart LR
+    A[Raw Output Pair] --> B[Schema Contract Layer]
+    B --> C{Missing Columns?}
+    C -->|Yes| F[Fail Fast]
+    C -->|No| D{Dtype Compatible?}
+    D -->|No| F
+    D -->|Yes| E{Float Promotion?}
+    E -->|Yes| F
+    E -->|No| G[Distribution + Numeric Gates]
+    G --> H[Pass]
+```
+
+### Distribution Drift Gates
+
+Distribution checks are applied to engineered numeric features (for example `revenue`, `revenue_per_unit`, `month`, and `is_high_value`). In addition to quantile drifts, KS-style maximum CDF distance is used to detect shape differences that can impact threshold-based features and model calibration.
+
+| Drift Gate | Default Interpretation |
+|---|---|
+| q10/q25/q50/q75/q90 absolute drift | Localized location shift at key distribution points |
+| mean absolute drift | Global center shift |
+| std absolute drift | Spread/variance shift |
+| KS max CDF distance | Structural shape divergence |
+
+---
+
+## Scenario Profiles and Drift Envelopes
+
+To avoid overfitting conclusions to a single synthetic dataset, the benchmark suite runs parity checks across three scenario profiles. Each scenario changes category/region weights, discount behavior, and seasonality strength. This lets us track a drift envelope per scenario and provides stronger evidence that parity holds under varied data-generation dynamics.
+
+| Scenario | Primary Stressor | What It Simulates |
+|---|---|---|
+| baseline | Balanced mix | Typical business-as-usual retail data |
+| promotion_heavy | High discount variance | Campaign-heavy periods with aggressive pricing |
+| seasonal_spike | Strong seasonality amplitude | Holiday or event-driven demand oscillation |
+
+| Envelope Metric | Meaning |
+|---|---|
+| `drift_envelope_max_abs` | Maximum absolute parity error across join+window workloads |
+| `drift_envelope_max_rel_l2` | Maximum normalized vector drift across workloads |
+| `join_speedup` | Pandas/Polars speed ratio for join parity benchmark |
+| `window_speedup` | Pandas/Polars speed ratio for multi-key window benchmark |
+
+```mermaid
+flowchart TD
+    S[Scenario Profiles] --> B[baseline]
+    S --> P[promotion_heavy]
+    S --> H[seasonal_spike]
+    B --> J1[Join Parity]
+    B --> W1[Window Parity]
+    P --> J2[Join Parity]
+    P --> W2[Window Parity]
+    H --> J3[Join Parity]
+    H --> W3[Window Parity]
+    J1 --> E[Drift Envelope]
+    W1 --> E
+    J2 --> E
+    W2 --> E
+    J3 --> E
+    W3 --> E
+```
+
+> [!NOTE]
+> Scenario envelopes are useful as release gates. If a future refactor increases `drift_envelope_max_rel_l2` beyond tolerance in any scenario, that refactor should be treated as a behavioral change, not a pure optimization.
+
+---
+
+## Advanced Transformation Parity (What Is Checked)
+
+Real ETL workloads are not only filter/group operations. They include pivot-style reporting, crosstab analysis, and partitioned rolling windows. This project now validates parity for these higher-order transforms and compares outputs after canonical alignment.
+
+| Transform Family | Pandas Operation | Polars Operation | Parity Strategy |
+|---|---|---|---|
+| Multi-key aggregation | `groupby([category,region]).agg(...)` | `group_by([category,region]).agg(...)` | Key-sorted comparison + error metrics |
+| Pivot equivalent | `pivot_table(index, columns, values)` | `pivot(on, index, values)` | Melt to long form then compare |
+| Crosstab equivalent | `pd.crosstab(a,b)` | `group_by(a,b).len().pivot(...)` | Normalize to long form and compare counts |
+| Multi-key rolling window | `rolling(window=3).mean()` with grouped transform | `rolling_mean(...).over([category,region])` | Compare partition-level terminal summaries |
+
+```mermaid
+flowchart LR
+    A[Advanced Inputs] --> B[Aggregation]
+    A --> C[Pivot/Crosstab]
+    A --> D[Multi-key Window]
+    B --> E[Canonical Key Alignment]
+    C --> E
+    D --> E
+    E --> F[MAE/RMSE/RelL2]
+    F --> G[Parity Decision]
+```
+
+---
+
+## Model-Readiness Metrics
+
+After robust preprocessing, the project computes model-readiness diagnostics to verify that feature engineering outputs are not only parity-correct, but also fit for model training. The goal is to detect hidden issues such as severe collinearity, sparsity explosions, or target imbalance drift introduced by preprocessing logic.
+
+| Metric | Formula / Definition | Why It Is Needed |
+|---|---|---|
+| `max_abs_corr_offdiag` | max absolute pairwise feature correlation (off-diagonal) | Detects strongest collinearity risk |
+| `high_corr_pairs` | count of feature pairs with $|corr| > \tau$ | Measures collinearity density |
+| `sparsity_ratio` | fraction of zero values in numeric feature matrix | Tracks one-hot and winsorization sparsity effects |
+| `class_balance_ratio` | $mean(y)$ for binary target | Tracks positive class prevalence |
+| `class_balance_drift` | $|mean(y)-0.5|$ | Quantifies imbalance distance from a balanced split |
+
+| Why Robust Scaling Instead of Standard Z-Score Alone | Explanation |
+|---|---|
+| IQR winsorization reduces heavy-tail leverage | Clamps extreme values before scaling so rare spikes do not dominate |
+| MAD-based robust z-score tolerates outliers | Median and MAD are less sensitive than mean/std under skewed distributions |
+| Better parity stability across frameworks | Robust transforms reduce framework-specific floating-point sensitivity |
+| Better downstream model calibration | Lower outlier distortion improves training dynamics for linear models and trees |
+
+```mermaid
+flowchart TD
+    A[Raw Features] --> B[IQR Winsorization]
+    B --> C[MAD Robust Z-Score]
+    C --> D[One-Hot / Encoded Features]
+    D --> E[Readiness Metrics]
+    E --> F{Pass Thresholds?}
+    F -->|Yes| G[Model Training Ready]
+    F -->|No| H[Investigate Drift / Collinearity]
+```
 
 ---
 
@@ -1002,6 +1191,18 @@ Returns the same `(X_train, X_test)` arrays using Polars for the transformation 
 
 Generates a synthetic sales DataFrame with `n_rows` rows using NumPy random number generation. Uses a fixed `seed` for reproducibility. Returns a Pandas DataFrame (convertible to Polars via `pl.from_pandas()`).
 
+#### `generate_large_dataset(num_rows: int, output_path: str, seed: int, scenario: str) -> str`
+
+Generates deterministic synthetic data for scenario-based parity benchmarking. Scenario controls category/region weights, discount distribution, and seasonality amplitude. Seed controls exact reproducibility.
+
+#### `compute_csv_snapshot(output_path: str, numeric_columns: list[str], top_rows: int) -> dict`
+
+Computes a snapshot signature including file hash, top-row hash, row/column counts, category and region counts, and key numeric summary statistics.
+
+#### `save_snapshot(snapshot_dict: dict, output_path: str) -> None`
+
+Writes snapshot JSON to disk in canonical sorted-key format for regression fixtures.
+
 #### `print_benchmark_table(results: pd.DataFrame) -> None`
 
 Pretty-prints a benchmark results table to the terminal with aligned columns and speedup highlighting.
@@ -1015,6 +1216,66 @@ with Timer("my operation") as t:
     do_expensive_thing()
 print(f"Elapsed: {t.elapsed_ms:.2f} ms")
 ```
+
+---
+
+### `src/validation.py`
+
+#### `validate_schema_parity(pandas_df, polars_df, required_columns, null_ratio_tolerance) -> ValidationResult`
+
+Checks required columns, logical dtype compatibility, null-ratio parity, and categorical domain consistency.
+
+#### `validate_strict_schema_contracts(pandas_df, polars_df, required_columns, enforce_no_float_promotion=True) -> ValidationResult`
+
+Adds strict contract enforcement for nullable-int versus float coercion and flags unintended float promotion when integral values are stored as float.
+
+#### `validate_distribution_parity(pandas_df, polars_df, numeric_columns, quantile_drift_tolerance, ks_tolerance) -> ValidationResult`
+
+Runs quantile drift checks plus KS-style max CDF distance on selected numeric columns.
+
+#### `validate_advanced_transformation_parity(filepath, tolerance) -> ValidationResult`
+
+Validates parity for multi-key aggregation, pivot/crosstab equivalents, and multi-key rolling window transformations.
+
+#### `validate_model_readiness_parity(filepath, tolerance) -> ValidationResult`
+
+Computes and compares model-readiness diagnostics after robust preprocessing in both frameworks.
+
+---
+
+### `src/large_scale_benchmark.py`
+
+#### `LargeScaleBenchmark(num_rows, seed, scenario)`
+
+Benchmark harness with deterministic scenario-aware dataset generation.
+
+#### `benchmark_join_parity(iterations) -> (pandas_time, polars_time, drift_stats)`
+
+Runs realistic ETL join workload and asserts correctness parity with drift metrics.
+
+#### `benchmark_window_parity(iterations) -> (pandas_time, polars_time, drift_stats)`
+
+Runs multi-key rolling window workload and asserts correctness parity with drift metrics.
+
+#### `run_scenario_parity_benchmarks(iterations) -> dict`
+
+Runs parity benchmarks across baseline, promotion_heavy, and seasonal_spike scenarios and reports drift envelopes.
+
+---
+
+### `src/ml_prep.py`
+
+#### `compute_model_readiness_metrics(X, y, corr_threshold=0.95) -> dict`
+
+Computes collinearity, sparsity, and class-balance diagnostics over post-preprocessing features and targets.
+
+#### `PandasMLPrep.get_model_readiness_metrics() -> dict`
+
+Returns readiness diagnostics for Pandas preprocessing pipeline.
+
+#### `PolarsMLPrep.get_model_readiness_metrics() -> dict`
+
+Returns readiness diagnostics for Polars preprocessing pipeline.
 
 </details>
 
@@ -1056,6 +1317,24 @@ A common misconception - especially among newer data practitioners - is that Pan
 ---
 
 ## Academic References
+
+<details>
+<summary><strong>Formula Cheat-Sheet (Validation + ML Readiness)</strong></summary>
+
+| Name | Formula |
+|---|---|
+| MAE | $MAE = mean(|y_t - y_p|)$ |
+| RMSE | $RMSE = \sqrt{mean((y_t-y_p)^2)}$ |
+| MAPE | $MAPE = mean(\frac{|y_t-y_p|}{max(|y_t|,\epsilon)})\cdot 100$ |
+| sMAPE | $sMAPE = mean(\frac{2|y_t-y_p|}{|y_t|+|y_p|+\epsilon})\cdot 100$ |
+| Relative L2 | $RelL2 = \frac{||y_t-y_p||_2}{||y_t||_2+\epsilon}$ |
+| KS-style drift | $D = max_x |F_1(x)-F_2(x)|$ |
+| IQR fences | $[Q1-k\cdot IQR,\;Q3+k\cdot IQR]$ |
+| Robust z-score | $z_r = 0.6744897501960817\cdot\frac{x-median(x)}{MAD(x)}$ |
+| Class balance ratio | $p = mean(y)$ |
+| Class balance drift | $|p-0.5|$ |
+
+</details>
 
 The algorithms, data structures, and design patterns in this project are grounded in published research. The following references provide deeper context for the techniques used.
 

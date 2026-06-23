@@ -125,9 +125,26 @@ def polars_feature_engineering(filepath="data/sales.csv"):
                 pl.col("quantity") * pl.col("price") >
                 (pl.col("quantity") * pl.col("price")).median()
             ).cast(pl.Int32).alias("is_high_value"),
+            pl.when(pl.col("price") <= 50)
+            .then(pl.lit("Budget"))
+            .when(pl.col("price") <= 200)
+            .then(pl.lit("Standard"))
+            .when(pl.col("price") <= 500)
+            .then(pl.lit("Premium"))
+            .otherwise(pl.lit("Luxury"))
+            .alias("price_tier"),
+            pl.col("region").cast(pl.Categorical).to_physical().alias("region_code"),
         ])
         .collect()
-        .select(["date", "revenue", "revenue_per_unit", "month", "is_high_value"])
+        .select([
+            "date",
+            "revenue",
+            "revenue_per_unit",
+            "month",
+            "is_high_value",
+            "price_tier",
+            "region_code",
+        ])
     )
     
     return df
