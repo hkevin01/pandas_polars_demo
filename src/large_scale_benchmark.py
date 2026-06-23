@@ -43,7 +43,10 @@ class LargeScaleBenchmark:
     def _assert_frame_parity(self, pandas_df, polars_df, key_cols, value_cols, tol=1e-9):
         """Assert parity by aligned keys and numeric tolerance, returning drift stats."""
         p_df = pandas_df.copy()
-        l_df = polars_df.to_pandas() if hasattr(polars_df, "to_pandas") else polars_df.copy()
+        if hasattr(polars_df, "to_dict"):
+            l_df = pd.DataFrame(polars_df.to_dict(as_series=False))
+        else:
+            l_df = polars_df.copy()
 
         p_df = p_df[key_cols + value_cols].sort_values(key_cols).reset_index(drop=True)
         l_df = l_df[key_cols + value_cols].sort_values(key_cols).reset_index(drop=True)
@@ -124,7 +127,7 @@ class LargeScaleBenchmark:
                     pl.col("date").str.strptime(pl.Date, "%Y-%m-%d"),
                     (pl.col("quantity") * pl.col("price")).alias("revenue")
                 ])
-                .groupby("category")
+                .group_by("category")
                 .agg([
                     pl.sum("revenue"),
                     pl.mean("revenue"),

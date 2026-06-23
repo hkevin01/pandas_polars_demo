@@ -9,7 +9,9 @@ import unittest
 import sys
 import os
 import tempfile
+import json
 import numpy as np
+import pandas as pd
 
 # Add parent directory to path
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
@@ -28,10 +30,13 @@ from src.validation import (
     compute_error_metrics,
     compute_distribution_metrics,
     validate_schema_parity,
+    validate_strict_schema_contracts,
     validate_distribution_parity,
     validate_basic_workflow_equivalence,
     validate_feature_engineering_equivalence,
     validate_eda_summary_equivalence,
+    validate_advanced_transformation_parity,
+    validate_model_readiness_parity,
 )
 from src.ml_prep import PandasMLPrep, PolarsMLPrep
 from src.large_scale_benchmark import LargeScaleBenchmark
@@ -167,6 +172,21 @@ class TestSchemaAndDistributionParity(unittest.TestCase):
         result = validate_schema_parity(p, l, required_columns=p.columns)
         self.assertTrue(result.passed, msg=f"schema metrics={result.metrics}")
 
+    def test_feature_strict_schema_contracts(self):
+        p = pandas_feature_engineering("data/sales.csv")
+        l = polars_feature_engineering("data/sales.csv")
+        result = validate_strict_schema_contracts(p, l, required_columns=p.columns)
+        self.assertTrue(result.passed, msg=f"strict schema metrics={result.metrics}")
+
+    def test_strict_schema_detects_float_promotion(self):
+        p = np.array([1.0, 2.0, 3.0], dtype=float)
+        left = pd.DataFrame({"x": p})
+        right = pd.DataFrame({"x": np.array([1, 2, 3], dtype=int)})
+
+        result = validate_strict_schema_contracts(left, right, required_columns=["x"])
+        self.assertFalse(result.passed)
+        self.assertGreater(result.metrics["float_promotion_flags"], 0)
+
     def test_feature_distribution_parity(self):
         p = pandas_feature_engineering("data/sales.csv")
         l = polars_feature_engineering("data/sales.csv")
@@ -213,6 +233,33 @@ class TestRobustMLPrep(unittest.TestCase):
             self.assertTrue(np.isfinite(pX[col].to_numpy(dtype=float)).all())
             self.assertTrue(np.isfinite(lX[col].to_numpy(dtype=float)).all())
 
+    def test_model_readiness_metrics_post_preprocessing(self):
+        pandas_prep = PandasMLPrep("data/sales.csv")
+        polars_prep = PolarsMLPrep("data/sales.csv")
+
+        pandas_prep.load_and_clean().create_features().prepare_train_test()
+        polars_prep.load_and_clean().create_features().prepare_train_test()
+
+        p_metrics = pandas_prep.get_model_readiness_metrics()
+        l_metrics = polars_prep.get_model_readiness_metrics()
+
+        for metrics in (p_metrics, l_metrics):
+            self.assertGreater(metrics["n_samples"], 0)
+            self.assertGreater(metrics["n_features"], 0)
+            self.assertGreaterEqual(metrics["sparsity_ratio"], 0.0)
+            self.assertLessEqual(metrics["sparsity_ratio"], 1.0)
+            self.assertGreaterEqual(metrics["class_balance_ratio"], 0.0)
+            self.assertLessEqual(metrics["class_balance_ratio"], 1.0)
+            self.assertGreaterEqual(metrics["class_balance_drift"], 0.0)
+
+        # Readiness parity should be close, even if not bit-identical.
+        self.assertLess(abs(p_metrics["class_balance_ratio"] - l_metrics["class_balance_ratio"]), 1e-9)
+        self.assertLess(abs(p_metrics["sparsity_ratio"] - l_metrics["sparsity_ratio"]), 1e-9)
+
+    def test_model_readiness_parity_validator(self):
+        result = validate_model_readiness_parity("data/sales.csv", tolerance=1e-9)
+        self.assertTrue(result.passed, msg=f"model readiness parity metrics={result.metrics}")
+
 
 class TestJoinWindowParityBenchmarks(unittest.TestCase):
     """Ensure realistic ETL join/window parity benchmarks include correctness checks."""
@@ -221,13 +268,33 @@ class TestJoinWindowParityBenchmarks(unittest.TestCase):
         benchmark = LargeScaleBenchmark(num_rows=300, seed=123, scenario="baseline")
         benchmark.generate_data()
 
-        p_join, l_join = benchmark.benchmark_join_parity(iterations=1)
-        p_win, l_win = benchmark.benchmark_window_parity(iterations=1)
+        p_join, l_join, join_drift = benchmark.benchmark_join_parity(iterations=1)
+        p_win, l_win, win_drift = benchmark.benchmark_window_parity(iterations=1)
 
         self.assertGreater(p_join, 0.0)
         self.assertGreater(l_join, 0.0)
         self.assertGreater(p_win, 0.0)
         self.assertGreater(l_win, 0.0)
+        self.assertLessEqual(join_drift["max_rel_l2"], 1e-9)
+        self.assertLessEqual(win_drift["max_rel_l2"], 1e-9)
+
+    def test_scenario_parity_drift_envelopes(self):
+        benchmark = LargeScaleBenchmark(num_rows=300, seed=123, scenario="baseline")
+        results = benchmark.run_scenario_parity_benchmarks(iterations=1)
+
+        self.assertEqual(set(results.keys()), {"baseline", "promotion_heavy", "seasonal_spike"})
+        for scenario_name, metrics in results.items():
+            self.assertGreater(metrics["join_speedup"], 0.0, msg=scenario_name)
+            self.assertGreater(metrics["window_speedup"], 0.0, msg=scenario_name)
+            self.assertLessEqual(metrics["drift_envelope_max_rel_l2"], 1e-9, msg=scenario_name)
+
+
+class TestAdvancedTransformParity(unittest.TestCase):
+    """Validate advanced transformations parity (pivot/crosstab + multi-key windows)."""
+
+    def test_advanced_transformation_parity(self):
+        result = validate_advanced_transformation_parity("data/sales.csv", tolerance=1e-9)
+        self.assertTrue(result.passed, msg=f"advanced parity metrics={result.metrics}")
 
 
 class TestDeterministicSnapshots(unittest.TestCase):
@@ -260,6 +327,32 @@ class TestDeterministicSnapshots(unittest.TestCase):
             snap_b = compute_csv_snapshot(path_b)
 
             self.assertNotEqual(snap_a["file_sha256"], snap_b["file_sha256"])
+
+    def test_snapshot_fixture_regression_with_tolerances(self):
+        fixture_path = os.path.join(os.path.dirname(__file__), "fixtures", "approved_snapshots.json")
+        with open(fixture_path, "r", encoding="utf-8") as fh:
+            approved = json.load(fh)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            for name, spec in approved.items():
+                out_path = os.path.join(tmpdir, f"{name}.csv")
+                generate_large_dataset(
+                    num_rows=spec["num_rows"],
+                    output_path=out_path,
+                    seed=spec["seed"],
+                    scenario=spec["scenario"],
+                )
+                actual = compute_csv_snapshot(out_path)
+
+                self.assertEqual(actual["row_count"], spec["row_count"], msg=name)
+                self.assertEqual(actual["column_count"], spec["column_count"], msg=name)
+                self.assertEqual(actual["category_counts"], spec["category_counts"], msg=name)
+                self.assertEqual(actual["region_counts"], spec["region_counts"], msg=name)
+
+                # Explicit statistical regression tolerances.
+                self.assertLessEqual(abs(actual["price_mean"] - spec["price_mean"]), 1e-6, msg=name)
+                self.assertLessEqual(abs(actual["price_std"] - spec["price_std"]), 1e-6, msg=name)
+                self.assertLessEqual(abs(actual["discount_percent_mean"] - spec["discount_percent_mean"]), 1e-6, msg=name)
 
 
 if __name__ == "__main__":

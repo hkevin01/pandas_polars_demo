@@ -240,7 +240,7 @@ class PolarsMLPrep:
         # Aggregated features
         category_stats = (
             self.df
-            .groupby("category")
+            .group_by("category")
             .agg([
                 pl.col("revenue").mean().alias("cat_revenue_mean"),
                 pl.col("revenue").std().alias("cat_revenue_std"),
@@ -280,7 +280,7 @@ class PolarsMLPrep:
         )
         
         # Deterministic one-hot encoding to mirror Pandas.
-        df_pd = df_collected.to_pandas()
+        df_pd = pd.DataFrame(df_collected.to_dict(as_series=False))
         df_pd = pd.get_dummies(df_pd, columns=["category", "region"], drop_first=False)
 
         # Prepare features

@@ -28,7 +28,7 @@ def polars_basic_workflow(filepath="data/sales.csv"):
             pl.col("date").str.strptime(pl.Date, "%Y-%m-%d"),
             (pl.col("quantity") * pl.col("price")).alias("revenue")
         ])
-        .groupby("category")
+        .group_by("category")
         .agg(pl.sum("revenue").alias("total_revenue"))
         .sort("total_revenue", descending=True)
         .collect()
@@ -53,7 +53,7 @@ def polars_advanced_workflow(filepath="data/sales.csv"):
             (pl.col("quantity") * pl.col("price")).alias("revenue"),
             (pl.col("quantity") * pl.col("price") * 0.25).alias("profit_margin")
         ])
-        .groupby(["category", "region"])
+        .group_by(["category", "region"])
         .agg([
             pl.sum("revenue"),
             pl.sum("profit_margin"),
@@ -70,7 +70,7 @@ def polars_advanced_workflow(filepath="data/sales.csv"):
             pl.col("date").str.strptime(pl.Date, "%Y-%m-%d"),
             (pl.col("quantity") * pl.col("price")).alias("revenue")
         ])
-        .groupby("category")
+        .group_by("category")
         .agg(pl.sum("revenue").alias("revenue_by_category"))
         .collect()
     )
@@ -157,12 +157,12 @@ def polars_eda(filepath="data/sales.csv"):
         "regions": df["region"].unique().to_list(),
         "date_range": f"{df['date'].min()} to {df['date'].max()}",
         "revenue_by_category": (
-            df.groupby("category")
+            df.group_by("category")
             .agg(pl.sum("revenue").alias("total"))
             .to_dict(as_series=False)
         ),
         "revenue_by_region": (
-            df.groupby("region")
+            df.group_by("region")
             .agg(pl.sum("revenue").alias("total"))
             .to_dict(as_series=False)
         ),

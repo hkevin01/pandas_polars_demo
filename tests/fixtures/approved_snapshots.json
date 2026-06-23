@@ -1,0 +1,98 @@
+{
+  "baseline_seed123_n300": {
+    "category_counts": {
+      "Clothing": 71,
+      "Electronics": 58,
+      "Food": 79,
+      "Home": 46,
+      "Sports": 46
+    },
+    "column_count": 8,
+    "discount_percent_mean": 9.838467,
+    "discount_percent_std": 5.448536,
+    "discount_percent_sum": 2951.54,
+    "file_sha256": "6f2997b050d931908a7e43b2076b76b0aaac0e872247bba54ae4d7c5a72cc256",
+    "num_rows": 300,
+    "price_mean": 264.547667,
+    "price_std": 357.991114,
+    "price_sum": 79364.3,
+    "quantity_mean": 27.1,
+    "quantity_std": 15.43794,
+    "quantity_sum": 8130.0,
+    "region_counts": {
+      "Central": 49,
+      "East": 55,
+      "North": 59,
+      "South": 78,
+      "West": 59
+    },
+    "row_count": 300,
+    "scenario": "baseline",
+    "seed": 123,
+    "top_rows_sha256": "3b0945ea5b4f877e09d05d35a42299676fa806a9814699bd598cafe08d148bc9"
+  },
+  "promotion_seed123_n300": {
+    "category_counts": {
+      "Clothing": 74,
+      "Electronics": 55,
+      "Food": 72,
+      "Home": 45,
+      "Sports": 54
+    },
+    "column_count": 8,
+    "discount_percent_mean": 17.217267,
+    "discount_percent_std": 9.53504,
+    "discount_percent_sum": 5165.18,
+    "file_sha256": "e30be634e4d25c351877e5b79b289309a82ffcfa8d4ddfe6a0587746063ee3e1",
+    "num_rows": 300,
+    "price_mean": 239.4885,
+    "price_std": 326.124692,
+    "price_sum": 71846.55,
+    "quantity_mean": 27.1,
+    "quantity_std": 15.43794,
+    "quantity_sum": 8130.0,
+    "region_counts": {
+      "Central": 49,
+      "East": 55,
+      "North": 53,
+      "South": 84,
+      "West": 59
+    },
+    "row_count": 300,
+    "scenario": "promotion_heavy",
+    "seed": 123,
+    "top_rows_sha256": "bc40511b8be3ddc81ca23ce49ee0848b10e8185b1bc9a4f15652df42540a5425"
+  },
+  "seasonal_seed123_n300": {
+    "category_counts": {
+      "Clothing": 62,
+      "Electronics": 67,
+      "Food": 76,
+      "Home": 43,
+      "Sports": 52
+    },
+    "column_count": 8,
+    "discount_percent_mean": 12.2981,
+    "discount_percent_std": 6.810919,
+    "discount_percent_sum": 3689.43,
+    "file_sha256": "c23010075c5b0c8c5f4266c984943e22eedfee7d02370a373d1f4dee16a5175b",
+    "num_rows": 300,
+    "price_mean": 279.2383,
+    "price_std": 364.540324,
+    "price_sum": 83771.49,
+    "quantity_mean": 27.1,
+    "quantity_std": 15.43794,
+    "quantity_sum": 8130.0,
+    "region_counts": {
+      "Central": 49,
+      "East": 61,
+      "North": 67,
+      "South": 70,
+      "West": 53
+    },
+    "row_count": 300,
+    "scenario": "seasonal_spike",
+    "seed": 123,
+    "top_rows_sha256": "87a9c96d406325a5dd771dd3171e9adf33f37cb7e76ef2ea82fcca9fc233393e"
+  }
+}

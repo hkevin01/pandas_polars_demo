@@ -17,6 +17,7 @@ import polars as pl
 
 from src.pandas_workflow import pandas_basic_workflow, pandas_eda, pandas_feature_engineering
 from src.polars_workflow import polars_basic_workflow, polars_eda, polars_feature_engineering
+from src.ml_prep import PandasMLPrep, PolarsMLPrep, compute_model_readiness_metrics
 
 
 EPSILON = 1e-12
@@ -35,6 +36,12 @@ def _to_pandas(df_obj):
     """Normalize input DataFrame object to pandas DataFrame."""
     if isinstance(df_obj, pd.DataFrame):
         return df_obj
+
+    if hasattr(df_obj, "to_dict"):
+        try:
+            return pd.DataFrame(df_obj.to_dict(as_series=False))
+        except TypeError:
+            pass
 
     if hasattr(df_obj, "to_pandas"):
         return df_obj.to_pandas()
@@ -554,7 +561,7 @@ def validate_advanced_transformation_parity(
 
     # Normalize pivot and crosstab into keyed long form for robust comparisons.
     p_pivot_long = p_pivot.melt(id_vars=["category"], var_name="region", value_name="value")
-    l_pivot_long = l_pivot.to_pandas().melt(id_vars=["category"], var_name="region", value_name="value")
+    l_pivot_long = _to_pandas(l_pivot).melt(id_vars=["category"], var_name="region", value_name="value")
     pivot_metrics = compare_grouped_results(
         p_pivot_long,
         l_pivot_long,
@@ -563,7 +570,7 @@ def validate_advanced_transformation_parity(
     )["value"]
 
     p_cross_long = p_crosstab.melt(id_vars=["category"], var_name="region", value_name="value")
-    l_cross_long = l_crosstab.to_pandas().melt(id_vars=["category"], var_name="region", value_name="value")
+    l_cross_long = _to_pandas(l_crosstab).melt(id_vars=["category"], var_name="region", value_name="value")
     crosstab_metrics = compare_grouped_results(
         p_cross_long,
         l_cross_long,
@@ -601,6 +608,41 @@ def validate_advanced_transformation_parity(
     )
 
 
+def validate_model_readiness_parity(
+    filepath: str = "data/sales.csv",
+    tolerance: float = 1e-9,
+) -> ValidationResult:
+    """Validate parity of model-readiness metrics after robust preprocessing."""
+    p_prep = PandasMLPrep(filepath)
+    l_prep = PolarsMLPrep(filepath)
+
+    p_prep.load_and_clean().create_features().prepare_train_test()
+    l_prep.load_and_clean().create_features().prepare_train_test()
+
+    p_metrics = compute_model_readiness_metrics(*p_prep.get_features())
+    l_metrics = compute_model_readiness_metrics(*l_prep.get_features())
+
+    metric_keys = [
+        "max_abs_corr_offdiag",
+        "high_corr_pairs",
+        "sparsity_ratio",
+        "class_balance_ratio",
+        "class_balance_drift",
+    ]
+    abs_deltas = {
+        f"{k}_abs_delta": abs(float(p_metrics[k]) - float(l_metrics[k]))
+        for k in metric_keys
+    }
+    worst_delta = max(abs_deltas.values()) if abs_deltas else 0.0
+
+    passed = worst_delta <= tolerance
+    return ValidationResult(
+        passed=passed,
+        metrics=abs_deltas,
+        details="Model-readiness parity passed" if passed else "Model-readiness parity failed",
+    )
+
+
 def validate_eda_summary_equivalence(
     filepath: str = "data/sales.csv",
     float_tolerance: float = 1e-9,
@@ -630,4 +672,5 @@ def run_validation_suite(filepath: str = "data/sales.csv") -> Dict[str, Validati
         "feature_engineering": validate_feature_engineering_equivalence(filepath),
         "eda_summary": validate_eda_summary_equivalence(filepath),
         "advanced_transforms": validate_advanced_transformation_parity(filepath),
+        "model_readiness": validate_model_readiness_parity(filepath),
     }
